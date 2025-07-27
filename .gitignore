@@ -1,0 +1,15 @@
+node_modules
+npm-debug.log*
+package-lock.json
+uploads
+output
+*.log
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
