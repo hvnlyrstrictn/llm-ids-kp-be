@@ -155,17 +155,6 @@ try:
 except Exception as e:
     output = f"Error during LLM inference: {e}"
 
-output = ''
-for line in response.iter_lines():
-    print(".", end="", flush=True)
-    if line:
-        try:
-            data = json.loads(line.decode('utf-8'))
-            if 'response' in data:
-                output += data['response']
-        except Exception:
-            pass
-
 sys.stdout.buffer.write(b"\n=== HASIL ===\n")
 sys.stdout.buffer.write(output.encode('utf-8', errors='replace'))
 sys.stdout.buffer.write(b"\n")
