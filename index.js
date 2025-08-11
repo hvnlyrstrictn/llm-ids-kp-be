@@ -25,17 +25,18 @@ const upload = multer({ dest: 'uploads/' });
  * * This endpoint expects two files: conn.log and notice.log.
  * * It uses multer to handle file uploads and saves them to the 'uploads' directory.
  */
-app.post('/infer', upload.fields([{ name: 'conn' }, { name: 'notice' }]), (req, res) => {
+app.post('/infer', upload.fields([{ name: 'conn' }, { name: 'notice' }, {name: 'rfb'}]), (req, res) => {
   console.log("Uploaded files:", req.files);
 
   const connFile = req.files['conn']?.[0]?.path
-  const noticeFile = req.files['notice']?.[0]?.path
+  const noticeFile = req.files['notice']?.[0]?.path || ''
+  const rfbFile = req.files['rfb']?.[0]?.path || ''
 
-  if (!connFile || !noticeFile) {
-    return res.status(400).json({ error: 'Both conn.log and notice.log are required.' })
+  if (!connFile) {
+    return res.status(400).json({ error: 'conn.log is required.' })
   }
 
-  const command = `python infer/llm_infer.py ${connFile} ${noticeFile}`
+  const command = `python infer/llm_infer.py "${connFile}" "${noticeFile}" "${rfbFile}"`
 
   /**
    * * Execute the inference script using the provided command.
@@ -51,6 +52,11 @@ app.post('/infer', upload.fields([{ name: 'conn' }, { name: 'notice' }]), (req, 
       fs.unlinkSync(noticeFile)
     } catch (error) {
       console.warn('Error deleting notice.log:', error)
+    }
+    try {
+      fs.unlinkSync(rfbFile)
+    } catch (error) {
+      console.warn('Error deleting rfb.log:', error)
     }
 
     if (error) {
@@ -78,6 +84,8 @@ setInterval(() => {
       const doneMarker = path.join(folderPath, '.done')
       const connPath = path.join(folderPath, 'conn.log')
       const noticePath = path.join(folderPath, 'notice.log')
+      const rfbPath = path.join(folderPath, 'rfb.log')
+      const rfbArg = fs.existsSync(rfbPath) ? rfbPath : ''
 
       /**
        * * Check if the folder exists, is a directory,
@@ -97,7 +105,7 @@ setInterval(() => {
        */
       console.log(`🟡 Running inference for folder: ${folder}`)
 
-      const command = `python infer/llm_infer.py "${connPath}" "${noticeArg}"`
+      const command = `python infer/llm_infer.py "${connPath}" "${noticeArg}" "${rfbArg}"`
 
       exec(command, (error, stdout, stderr) => {
         if (error) {
