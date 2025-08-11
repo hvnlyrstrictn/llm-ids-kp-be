@@ -134,16 +134,15 @@ with open(template_path, 'r', encoding='utf-8') as f:
     final_prompt = template.replace('{LOG_CONTENT}', log_input)
 
 output = ''
-response = None
 try:
-    response = requests.post(
+    resp = requests.post(
         "http://localhost:11434/api/generate",
-        json={"model": "deepseek-r1:1.5b:", "prompt": final_prompt},
+        json={"model": "deepseek-r1:1.5b", "prompt": final_prompt},
         stream=True,
         timeout=100
     )
-    response.raise_for_status()
-    for line in response.iter_lines():
+    resp.raise_for_status()
+    for line in resp.iter_lines():
         print(".", end="", flush=True)
         if not line:
             continue
@@ -154,7 +153,7 @@ try:
         except Exception:
             pass
 except Exception as e:
-    output = f"Error during LLM inference: {str(e)}"
+    output = f"Error during LLM inference: {e}"
 
 output = ''
 for line in response.iter_lines():
