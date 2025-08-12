@@ -3,7 +3,6 @@ import cors from 'cors'
 import { exec } from 'child_process'
 import path from 'path'
 import fs from 'fs'
-import { fileURLToPath } from 'url'
 import { createRequire } from 'module'
 
 const require = createRequire(import.meta.url)
@@ -69,64 +68,96 @@ app.post('/infer', upload.fields([{ name: 'conn' }, { name: 'notice' }, {name: '
 })
 
 const UPLOAD_DIR = path.join('uploads')
-const LOG_PATH = path.join('output', 'llm_infer.log');
+const LOG_DIR = path.join('output')
+const LOG_PATH = path.join(LOG_DIR, 'llm_infer.log');
+
+function ensureDir(p) {
+  if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true});
+}
+ensureDir(LOG_DIR);
+ensureDir(UPLOAD_DIR);
+
+const PROCESSING = new Set();
+let SCANNING = false;
 
 /**
  * * Periodically check the 'uploads' directory for new folders
  * * and run the inference script on conn.log and notice.log files.
  */
 setInterval(() => {
-  fs.readdir(UPLOAD_DIR, (err, folders) => {
-    if (err) return console.error('❌ Error reading upload directory:', err)
+  if (SCANNING) return;
+  SCANNING = true;
 
-    folders.forEach(folder => {
-      const folderPath = path.join(UPLOAD_DIR, folder)
-      const doneMarker = path.join(folderPath, '.done')
-      const connPath = path.join(folderPath, 'conn.log')
-      const noticePath = path.join(folderPath, 'notice.log')
-      const rfbPath = path.join(folderPath, 'rfb.log')
-      const rfbArg = fs.existsSync(rfbPath) ? rfbPath : ''
+  fs.readdir(UPLOAD_DIR, async (err, folders) => {
+    if (err) {
+      console.error('❌ Error reading upload directory:', err);
+      SCANNING = false;
+      return;
+    }
 
-      /**
-       * * Check if the folder exists, is a directory,
-       * * and if the inference has not been done yet.
-       */
-      if (!fs.existsSync(folderPath) || !fs.lstatSync(folderPath).isDirectory()) return
-      if (fs.existsSync(doneMarker)) return
-      if (!fs.existsSync(connPath)) return
+    const tasks = folders.map((folder) => new Promise((resolve) => {
+      if (folder.startsWith('.')) return resolve(); // Skip hidden folders
+      const folderPath = path.join(UPLOAD_DIR, folder);
+      const doneMarker = path.join(folderPath, '.done');
+      const lockMarker = path.join(folderPath, '.processing');
+      const connPath   = path.join(folderPath, 'conn.log');
+      const noticePath = path.join(folderPath, 'notice.log');
+      const rfbPath    = path.join(folderPath, 'rfb.log');
 
-      const noticeArg = fs.existsSync(noticePath) ? noticePath : ''
+      try {
+        if (!fs.existsSync(folderPath) || !fs.lstatSync(folderPath).isDirectory()) return resolve();
+        if (fs.existsSync(doneMarker)) return resolve();
+        if (!fs.existsSync(connPath)) return resolve();
+        if (PROCESSING.has(folder)) return resolve();
 
-      /**
-       * * Log the folder being processed and run the inference script.
-       * * The script is expected to take the conn.log and notice.log files as arguments.
-       * * The inference script is expected to create a .done marker file
-       * * in the folder once processing is complete.
-       */
-      console.log(`🟡 Running inference for folder: ${folder}`)
+        try {
+          fs.writeFileSync(lockMarker, String(process.pid), { flag: 'wx' });
+        } catch {
+          return resolve();
+        }
+        PROCESSING.add(folder);
+      } catch (error) {
+        console.error('Lock/check error:', error);
+        return resolve();
+      }
 
-      const command = `python infer/llm_infer.py "${connPath}" "${noticeArg}" "${rfbArg}"`
+      const noticeArg = fs.existsSync(noticePath) ? noticePath : '';
+      const rfbArg = fs.existsSync(rfbPath) ? rfbPath : '';
+
+      console.log(`🟡 Running inference for folder: ${folder}`);
+      const command = `python infer/llm_infer.py "${connPath}" "${noticeArg}" "${rfbArg}"`;
 
       exec(command, (error, stdout, stderr) => {
+        try { fs.unlinkSync(lockMarker); } catch {}
+
         if (error) {
-          console.error(`❌ Error processing folder ${folder}:`, stderr)
-          return
+          console.error(`❌ Error processing ${folder}:`, stderr);
+          PROCESSING.delete(folder);
+          return resolve();
         }
 
-        /**
-         * * Parse the output from the inference script.
-         */
         const match = stdout.match(/=== FINAL OUTPUT ===\s*([\s\S]*)/);
         const finalOutput = match ? match[1].trim() : "No output parsed.";
-        const timestamp = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Jakarta' }).replace('T', ' ');
+        const timestamp = new Date().toLocaleString('sv-SE', {timeZone: 'Asia/Jakarta'}).replace('T', ' ');
 
-        fs.appendFileSync(LOG_PATH, `[${timestamp}] ${finalOutput}\n`);
-        console.log(`✅ Inference completed for folder: ${folder}`)
-        fs.writeFileSync(doneMarker, '')
-    })
-  })
-})
-}, 5000) // Check every 5 secs
+        try {
+          fs.appendFileSync(LOG_PATH, `[${timestamp}] ${finalOutput}\n`);
+          console.log(`✅ Inference completed for folder: ${folder}`);
+          fs.writeFileSync(doneMarker, '');
+        } catch (error) {
+          console.error(`❌ Error writing log for ${folder}:`, error);
+        } finally {
+          PROCESSING.delete(folder);
+          resolve();
+        }
+      });
+    }));
+
+    await Promise.all(tasks);
+    SCANNING = false;
+  });
+}, 5000);
+
 
 app.get('/alerts', (req, res) => {
   if (!fs.existsSync(LOG_PATH)) return res.json([]);
@@ -138,6 +169,8 @@ app.get('/alerts', (req, res) => {
     if (!match) return null;
     const time = match[1];
     const description = match[2];
+    const isNoteworthyVNC = /^Noteworthy remote access:\s*VNC/i.test(description);
+    const vncAuth = description.match(/VNC\s*\(([^)]+)\)/i)?.[1] || null;
 
     /**
      * * Parse the description to extract relevant fields.
@@ -153,7 +186,7 @@ app.get('/alerts', (req, res) => {
         description.match(/port[\s\-]?scan|scanning/i)?.[0] ||
         description.match(/sql\s*injection/i)?.[0] ||
         description.match(/malware|trojan|worm/i)?.[0] ||
-        "Unknown"
+        (isNoteworthyVNC ? ("Remote Access" + (vncAuth ? ` (VNC ${vncAuth})` : " (VNC)")) : "Unknown")
       );
 
     attackType = attackType
@@ -163,7 +196,7 @@ app.get('/alerts', (req, res) => {
 
     const source = description.match(/from\s+(\d{1,3}(?:\.\d{1,3}){3})/)?.[1] || "-";
     const destination = description.match(/to\s+(\d{1,3}(?:\.\d{1,3}){3})/)?.[1] || "-";
-    const status = /No suspicious|No malicious/i.test(description) ? "benign" : "malicious";
+    const status = isNoteworthyVNC ? "noteworthy" : (/No suspicious|No malicious/i.test(description) ? "benign" : "malicious");
 
   const sourcePort =
   description.match(/from\s+\d{1,3}(?:\.\d{1,3}){3}:(\d+)/)?.[1] ||
@@ -179,9 +212,11 @@ app.get('/alerts', (req, res) => {
 
   /**
    * * Extract protocol from the description.
-   * * Common protocols include TCP, UDP, ICMP, HTTP, HTTPS.
+   * * Common protocols include TCP, UDP, ICMP, HTTP, HTTPS, and VNC.
+   * * If no protocol is found, default to "-".
    */
-  const protocol = description.match(/\b(TCP|UDP|ICMP|HTTP|HTTPS)\b/i)?.[1]?.toUpperCase() || "-";
+
+  const protocol = isNoteworthyVNC ? "VNC" : (description.match(/\b(TCP|UDP|ICMP|HTTP|HTTPS|VNC)\b/i)?.[1]?.toUpperCase() || "-");
 
     return {
       id: idx + 1,
