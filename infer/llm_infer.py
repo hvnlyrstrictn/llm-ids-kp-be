@@ -284,6 +284,7 @@ def parse_vnc_from_notice(notice_path: str):
             return {
                 "src": src,
                 "dst": dst,
+                "src_port": src_p,
                 "dst_port": p,
                 "service": svc or "VNC"
             }
@@ -291,7 +292,7 @@ def parse_vnc_from_notice(notice_path: str):
 
 def top_target_for_attacker(conn_path: str, attacker_ip: str, prefer_service: str|None):
     """
-    Count dst ip:port for the attacker across login services (excludes VNC — handled as 'noteworthy').
+    Count dst ip:port for the attacker across login services (excludes VNC; handled as 'noteworthy').
     Returns (dst_ip, dst_port, chosen_service) or (None,None,None).
     """
     if not os.path.exists(conn_path) or not attacker_ip:
@@ -299,6 +300,7 @@ def top_target_for_attacker(conn_path: str, attacker_ip: str, prefer_service: st
 
     counts = Counter()
     service_for_pair = {}
+    src_port_for_pair = {}
 
     with open(conn_path, "r", encoding="utf-8", errors="replace") as f:
         fields = []
@@ -317,6 +319,7 @@ def top_target_for_attacker(conn_path: str, attacker_ip: str, prefer_service: st
                 return parts[j] if (j is not None and j < len(parts)) else default
 
             src_ip = g("id.orig_h")
+            src_p  = g("id.orig_p")
             dst_ip = g("id.resp_h")
             dst_p  = g("id.resp_p")
             proto  = (g("proto") or "").lower()
@@ -333,18 +336,20 @@ def top_target_for_attacker(conn_path: str, attacker_ip: str, prefer_service: st
             counts[key] += 1
             if key not in service_for_pair or service_for_pair[key] == "-" and svc != "-":
                 service_for_pair[key] = svc
+            if key not in src_port_for_pair:
+                src_port_for_pair[key] = src_p
 
     if not counts:
-        return None, None, None
+        return None, None, None, None
 
     if prefer_service:
         filtered = [(k, c) for k, c in counts.items() if (service_for_pair.get(k) == prefer_service)]
         if filtered:
             (dst_ip, dst_p), _ = max(filtered, key=lambda x: x[1])
-            return dst_ip, dst_p, prefer_service
+            return dst_ip, dst_p, src_port_for_pair.get((dst_ip, dst_p), "-"), prefer_service
 
     (dst_ip, dst_p), _ = counts.most_common(1)[0]
-    return dst_ip, dst_p, service_for_pair.get((dst_ip, dst_p), "-")
+    return dst_ip, dst_p, src_port_for_pair.get((dst_ip, dst_p), "-"), service_for_pair.get((dst_ip, dst_p), "-")
 
 def classify_attack(notice_path: str, clean_output: str, hinted_service: str|None) -> str:
     """
@@ -421,7 +426,7 @@ if vnc:
     final_output = (
         f"Noteworthy remote access: VNC "
         f"({vnc.get('service', 'VNC')}) session from "
-        f"{vnc['src']} to {vnc['dst']}:{vnc['dst_port']} observed."
+        f"{vnc['src']}:{vnc['src_port']} to {vnc['dst']}:{vnc['dst_port']} observed."
     )
 else:
     # 1) Prefer attacker + hinted service from notice.log
@@ -433,7 +438,7 @@ else:
         attacker_ip = m.group(1) if m else None
 
     # 3) Pick the top target for that attacker among login services (not VNC)
-    dst_ip, dst_port, final_svc = top_target_for_attacker(conn_path, attacker_ip, hinted_service)
+    dst_ip, dst_port, src_port, final_svc = top_target_for_attacker(conn_path, attacker_ip, hinted_service)
 
     # 4) Build final line (keep VNC to your existing noteworthy code below)
     attack_label = classify_attack(notice_path or "", clean_output, hinted_service)
@@ -442,7 +447,7 @@ else:
         svc_suffix = f" ({final_svc})" if final_svc and final_svc != "-" else ""
         final_output = (
             f"Malicious activity detected: {attack_label} from "
-            f"{attacker_ip} to {dst_ip}:{dst_port}{svc_suffix}."
+            f"{attacker_ip}:{src_port} to {dst_ip}:{dst_port}{svc_suffix}."
         )
     elif attacker_ip:
         final_output = f"Malicious activity detected: {attack_label} from {attacker_ip} to our network."

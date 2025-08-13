@@ -7,6 +7,7 @@ import { createRequire } from 'module'
 
 const require = createRequire(import.meta.url)
 const multer = require('multer')
+const vncRoute = require('./routes/vnc.js')
 
 const app = express();
 const PORT = 3001;
@@ -16,6 +17,7 @@ const PORT = 3001;
  */
 app.use(cors());
 app.use(express.json());
+app.use('/api', vncRoute);
 
 const upload = multer({ dest: 'uploads/' });
 
