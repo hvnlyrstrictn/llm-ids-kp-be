@@ -3,11 +3,8 @@ import cors from 'cors'
 import { exec } from 'child_process'
 import path from 'path'
 import fs from 'fs'
-import { createRequire } from 'module'
-
-const require = createRequire(import.meta.url)
-const multer = require('multer')
-const vncRoute = require('./routes/vnc.js')
+import multer from 'multer'
+import vncRoute from './routes/vnc.js'
 
 const app = express();
 const PORT = 3001;
@@ -143,8 +140,11 @@ setInterval(() => {
         const timestamp = new Date().toLocaleString('sv-SE', {timeZone: 'Asia/Jakarta'}).replace('T', ' ');
 
         try {
-          fs.appendFileSync(LOG_PATH, `[${timestamp}] ${finalOutput}\n`);
-          console.log(`✅ Inference completed for folder: ${folder}`);
+          const lines = finalOutput.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+          for (const line of lines) {
+            fs.appendFileSync(LOG_PATH, `[${timestamp}] ${line}\n`);
+          }
+          console.log(`✅ Inference completed for folder: ${folder} (${lines.length} line(s))`);
           fs.writeFileSync(doneMarker, '');
         } catch (error) {
           console.error(`❌ Error writing log for ${folder}:`, error);

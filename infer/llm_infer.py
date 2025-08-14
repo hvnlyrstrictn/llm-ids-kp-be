@@ -240,12 +240,12 @@ def parse_vnc_from_notice(notice_path: str):
     Example notice row:
       ...  note=VNC_Note  msg='VNC connection: 10.235.11.88:58481/tcp -> 10.235.93.32:5900/tcp service={\x0aDCE_RPC\x0a} hist=DadtAt'
     """
+    events = []
     if not notice_path or not os.path.exists(notice_path):
-        return None
+        return events
     
     with open(notice_path, "r", encoding="utf-8", errors="replace") as f:
-        header = []
-        idx = {}
+        header, idx = [], {}
         for line in f:
             if line.startswith("#fields"):
                 header = line.rstrip("\n").split("\t")[1:]
@@ -275,20 +275,25 @@ def parse_vnc_from_notice(notice_path: str):
                 svc = re.sub(r"(\\x0a|\s+)", "", svc_raw) or None
 
             m_flow = re.search(r"(\d{1,3}(?:\.\d{1,3}){3}):(\d+).+->\s+(\d{1,3}(?:\.\d{1,3}){3}):(\d+)", msg)
+            src_ip = src_port = dst_ip = dst_port = None
             if m_flow:
-                src_ip, src_p, dst_ip, dst_p = m_flow.groups()
-                if src == "-" or src == "": src = src_ip
-                if (p == "-" or p == "") and dst_p: p = dst_p
-                if dst == "-" or dst == "": dst = dst_ip
+                src_ip, src_port, dst_ip, dst_port = m_flow.groups()
+            
+            if not src or src == "-":
+                src = src_ip or "-"
+            if not dst or dst == "-":
+                dst = dst_ip or "-"
+            dst_port = (dst_port or p or "-")
+            src_port = (src_port or "-")
 
-            return {
-                "src": src,
-                "dst": dst,
-                "src_port": src_p,
-                "dst_port": p,
-                "service": svc or "VNC"
-            }
-    return None
+            events.append({
+                "src": src_ip or "-",
+                "dst": dst_ip or "-",
+                "src_port": src_port or "-",
+                "dst_port": dst_port or "-",
+                "service": (svc or "VNC")
+            })
+    return events
 
 def top_target_for_attacker(conn_path: str, attacker_ip: str, prefer_service: str|None):
     """
@@ -421,13 +426,14 @@ def classify_attack(notice_path: str, clean_output: str, hinted_service: str|Non
 # === Post-processing ===
 clean_output = output.strip()
 
-vnc = parse_vnc_from_notice(notice_path or "")
-if vnc:
-    final_output = (
-        f"Noteworthy remote access: VNC "
-        f"({vnc.get('service', 'VNC')}) session from "
-        f"{vnc['src']}:{vnc['src_port']} to {vnc['dst']}:{vnc['dst_port']} observed."
-    )
+vncs = parse_vnc_from_notice(notice_path or "")
+if vncs:
+    lines = [
+        f"Noteworthy remote access: VNC ({e.get('service','VNC')}) session from "
+        f"{e['src']}:{e['src_port']} to {e['dst']}:{e['dst_port']} observed."
+        for e in vncs
+    ]
+    final_output = "\n".join(lines)
 else:
     # 1) Prefer attacker + hinted service from notice.log
     attacker_ip, hinted_service = parse_notice_attacker_and_service(notice_path or "")
