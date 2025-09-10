@@ -40,7 +40,7 @@ app.post('/infer', upload.fields([{ name: 'conn' }, { name: 'notice' }, {name: '
    * * Execute the inference script using the provided command.
    * * The script is expected to process the conn.log and notice.log files.
    */
-  exec(command, (error, stdout, stderr) => {
+  exec(command, { maxBuffer: 10 * 1024 * 1024, timeout: 120000 }, (error, stdout, stderr) => {
     try {
       fs.unlinkSync(connFile)
     } catch (error) {
@@ -71,7 +71,7 @@ const LOG_DIR = path.join('output')
 const LOG_PATH = path.join(LOG_DIR, 'llm_infer.log');
 
 function ensureDir(p) {
-  if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true});
+  if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
 }
 ensureDir(LOG_DIR);
 ensureDir(UPLOAD_DIR);
@@ -126,7 +126,7 @@ setInterval(() => {
       console.log(`🟡 Running inference for folder: ${folder}`);
       const command = `python infer/llm_infer.py "${connPath}" "${noticeArg}" "${rfbArg}"`;
 
-      exec(command, (error, stdout, stderr) => {
+      exec(command, { maxBuffer: 10 * 1024 * 1024, timeout: 120000 }, (error, stdout, stderr) => {
         try { fs.unlinkSync(lockMarker); } catch {}
 
         if (error) {
@@ -174,31 +174,47 @@ app.get('/alerts', (req, res) => {
     const isNoteworthyVNC = /^Noteworthy remote access:\s*VNC/i.test(description);
     const vncAuth = description.match(/VNC\s*\(([^)]+)\)/i)?.[1] || null;
 
+    const isBenignPhrase = /No suspicious|No malicious|low-activity window/i.test(description);
+    const isSuspiciousButVague = /suspicious activity/i.test(description);
+
     /**
      * * Parse the description to extract relevant fields.
      * * This includes attack type, source IP, destination IP,
      * * source port, destination port, protocol, and status.
      * * The parsing logic is based on common patterns found in the description.
      */
-    let attackType = /No suspicious|No malicious/i.test(description)
-    ? "No malicious activity detected"
-    : (
-        description.match(/brute[\s\-]?force|bruteforcing|brute[\s\-]?forcing/i)?.[0] ||
-        description.match(/ddos|hoic\s*ddos|loic\s*ddos/i)?.[0] ||
-        description.match(/port[\s\-]?scan|scanning/i)?.[0] ||
-        description.match(/sql\s*injection/i)?.[0] ||
-        description.match(/malware|trojan|worm/i)?.[0] ||
-        (isNoteworthyVNC ? ("Remote Access" + (vncAuth ? ` (VNC ${vncAuth})` : " (VNC)")) : "Unknown")
-      );
+    const matchedType =
+      description.match(/brute[\s\-]?force|bruteforcing|brute[\s\-]?forcing/i)?.[0] ||
+      description.match(/ddos|hoic\s*ddos|loic\s*ddos/i)?.[0] ||
+      description.match(/port[\s\-]?scan|scanning/i)?.[0] ||
+      description.match(/sql\s*injection/i)?.[0] ||
+      description.match(/malware|trojan|worm/i)?.[0] ||
+      null;
 
-    attackType = attackType
-    .split(" ")
-    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ");
+    let attackType;
+    if (isNoteworthyVNC) {
+      attackType = "Remote Access" + (vncAuth ? ` (VNC ${vncAuth})` : " (VNC)");
+    } else if (matchedType) {
+      attackType = matchedType.split(" ").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+    } else if (isBenignPhrase || isSuspiciousButVague) {
+      attackType = "Benign";
+    } else {
+      attackType = "Unknown";
+    }
 
     const source = description.match(/from\s+(\d{1,3}(?:\.\d{1,3}){3})/)?.[1] || "-";
     const destination = description.match(/to\s+(\d{1,3}(?:\.\d{1,3}){3})/)?.[1] || "-";
-    const status = isNoteworthyVNC ? "noteworthy" : (/No suspicious|No malicious/i.test(description) ? "benign" : "malicious");
+    const status = isNoteworthyVNC ? "noteworthy" : ((isBenignPhrase || isSuspiciousButVague) ? "benign" : "malicious");
+
+    let safeDescription = description;
+    if (status === 'benign') {
+      safeDescription = description
+        .replace(/^Malicious activity detected:\s*/i, '')
+        .replace(/^suspicious activity/i, 'Benign traffic');
+      if (!safeDescription || /^\s*$/.test(safeDescription)) {
+        safeDescription = 'Benign traffic (broadcast/multicast or low-activity window).';
+      }
+    }
 
   const sourcePort =
   description.match(/from\s+\d{1,3}(?:\.\d{1,3}){3}:(\d+)/)?.[1] ||
